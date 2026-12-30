@@ -3,13 +3,16 @@
 import ast
 import math
 import operator
+import os
 from collections.abc import Callable
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langchain_tavily import TavilySearch
 
 from paramgpt.core.database import save_memory, search_memory
+from paramgpt.config import configure_ssl
 
 # ======================== Safe Math Config ========================
 
@@ -184,8 +187,89 @@ def recall_memory(query: str, config: RunnableConfig) -> str:
     return search_memory(thread_id=thread_id, query=query)
 
 
+@tool
+def web_search(query: str) -> str:
+    """Search the live web for recent events, news, prices, or current facts.
+
+    Use this ONLY when up-to-date internet information is needed.
+    Do NOT use for timeless/general knowledge questions.
+    """
+    clean_query = query.strip()
+    if not clean_query:
+        return "Search query cannot be empty."
+
+    client = get_web_search_client()
+    if client is None:
+        return (
+            "Web search is unavailable because TAVILY_API_KEY is missing. "
+            "Please add it to your .env file."
+        )
+
+    try:
+        raw_result = client.invoke({"query": clean_query})
+        return format_search_results(raw_result)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        return f"Web search failed: {error}"
+
+
 tools = [
     calculator,
     remember_this,
     recall_memory,
+    web_search,
 ]
+# ======================== Tavily Web Search (Lazy Init) ========================
+
+_web_search_client: TavilySearch | None = None
+
+
+def get_web_search_client() -> TavilySearch | None:
+    """Create and cache TavilySearch lazily only when TAVILY_API_KEY is set."""
+    global _web_search_client
+
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    if _web_search_client is None:
+        configure_ssl()
+        _web_search_client = TavilySearch(
+            max_results=5,
+            topic="general",
+            search_depth="advanced",
+        )
+
+    return _web_search_client
+
+
+def format_search_results(raw_result: Any) -> str:
+    """Format Tavily response into readable text with titles and URLs."""
+    if isinstance(raw_result, str):
+        clean_text = raw_result.strip()
+        return clean_text or "No web search results found."
+
+    items: list[Any] = []
+    if isinstance(raw_result, dict):
+        items = raw_result.get("results", []) or []
+    elif isinstance(raw_result, list):
+        items = raw_result
+
+    if not items:
+        return "No web search results found."
+
+    formatted_lines: list[str] = []
+    for index, item in enumerate(items, start=1):
+        if isinstance(item, dict):
+            title = str(item.get("title") or "Untitled result").strip()
+            url = str(item.get("url") or "").strip()
+            content = str(item.get("content") or "").strip()
+            block = f"{index}. {title}"
+            if url:
+                block += f"\n   URL: {url}"
+            if content:
+                block += f"\n   Summary: {content}"
+            formatted_lines.append(block)
+        else:
+            formatted_lines.append(f"{index}. {item}")
+
+    return "\n\n".join(formatted_lines)
