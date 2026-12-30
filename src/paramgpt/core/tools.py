@@ -11,8 +11,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langchain_tavily import TavilySearch
 
-from paramgpt.core.database import save_memory, search_memory
 from paramgpt.config import configure_ssl
+from paramgpt.core.database import save_memory, search_memory
+from paramgpt.core.rag import retrieve_from_rag
 
 # ======================== Safe Math Config ========================
 
@@ -212,11 +213,26 @@ def web_search(query: str) -> str:
         return f"Web search failed: {error}"
 
 
+@tool
+def search_uploaded_documents(query: str, config: RunnableConfig) -> str:
+    """Search documents uploaded in the current chat thread.
+
+    Use this when the user asks about uploaded PDFs, DOCX, TXT, MD, PY, or CSV files.
+    """
+    thread_id = get_thread_id_from_config(config)
+
+    try:
+        return retrieve_from_rag(query=query, thread_id=thread_id)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        return f"Document search failed: {error}"
+
+
 tools = [
     calculator,
     remember_this,
     recall_memory,
     web_search,
+    search_uploaded_documents,
 ]
 # ======================== Tavily Web Search (Lazy Init) ========================
 

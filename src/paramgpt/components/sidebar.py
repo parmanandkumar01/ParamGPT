@@ -4,6 +4,7 @@ from typing import Literal
 
 import streamlit as st
 
+from paramgpt.components.file_upload import render_file_uploader
 from paramgpt.config import ALLOWED_MODELS, APP_ICON, APP_NAME
 from paramgpt.core.database import list_conversations
 
@@ -57,6 +58,8 @@ def render_sidebar(
             )
         )
 
+        st.divider()
+        render_file_uploader(active_thread_id)
         st.divider()
         st.caption("Conversations")
 

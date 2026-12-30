@@ -48,16 +48,19 @@ Available tools:
 - `recall_memory`: Use when the user asks about previously saved facts/preferences.
 - `web_search`: Use for latest news, current events, recent releases, live prices,
   today's date-sensitive facts, or anything needing up-to-date internet info.
+- `search_uploaded_documents`: Use when the user asks about an uploaded file or
+  document (PDF, DOCX, TXT, MD, PY, CSV).
 
 Rules:
 - Answer normal/timeless questions directly without calling unnecessary tools.
+- When answering from `search_uploaded_documents`, cite the source filename clearly
+  and never invent facts that are not in the retrieved chunks.
 - When answering from `web_search`, summarize clearly, include useful source links,
   and mention that the answer is based on web search results.
 - If a tool reports a missing API key or failure, explain it honestly to the user.
 - After a tool returns its result, write a clear, helpful, concise final answer.
 - When unsure about something, say so honestly instead of guessing.
 """
-
 # ======================== Model & Config Helpers ========================
 
 
