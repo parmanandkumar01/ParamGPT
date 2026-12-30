@@ -1,4 +1,4 @@
-"""Sidebar component for model selection and conversation switching."""
+"""Sidebar component for model selection, RAG uploads, and chat switching."""
 
 from typing import Literal
 
@@ -32,6 +32,7 @@ def render_sidebar(
 
     with st.sidebar:
         st.title(f"{APP_ICON} {APP_NAME}")
+        st.caption("Agentic AI • RAG • Web Search • Memory")
 
         if st.button(
             label="+ New chat",
@@ -42,6 +43,7 @@ def render_sidebar(
             selected_action = NEW_CHAT_ACTION
 
         st.divider()
+        st.caption("Model")
 
         default_index = (
             ALLOWED_MODELS.index(selected_model)
@@ -51,15 +53,18 @@ def render_sidebar(
 
         chosen_model = str(
             st.selectbox(
-                label="Model",
+                label="Gemini model",
                 options=list(ALLOWED_MODELS),
                 index=default_index,
                 key="model_selector",
+                label_visibility="collapsed",
             )
         )
 
         st.divider()
+        st.caption("Documents")
         render_file_uploader(active_thread_id)
+
         st.divider()
         st.caption("Conversations")
 
@@ -73,10 +78,11 @@ def render_sidebar(
                 button_type: Literal["secondary", "tertiary"] = (
                     "secondary" if is_selected else "tertiary"
                 )
+                label = f"● {conversation.title}" if is_selected else conversation.title
 
                 if (
                     st.button(
-                        label=conversation.title,
+                        label=label,
                         key=f"chat_{conversation.thread_id}",
                         type=button_type,
                         width="stretch",
