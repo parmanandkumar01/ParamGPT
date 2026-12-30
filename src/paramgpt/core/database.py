@@ -1,6 +1,6 @@
 """SQLite database models and CRUD helpers for ParamGPT."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from sqlalchemy import DateTime, Engine, Integer, String, Text, create_engine
 from sqlalchemy.orm import (
@@ -18,7 +18,7 @@ from paramgpt.config import DATABASE_URL, ensure_directories
 
 def utc_now() -> datetime:
     """Return the current UTC timestamp (timezone-aware)."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 # ======================== Engine & Session Management ========================
