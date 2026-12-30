@@ -1,10 +1,10 @@
-"""Sidebar component for creating and switching conversations."""
+"""Sidebar component for model selection and conversation switching."""
 
 from typing import Literal
 
 import streamlit as st
 
-from paramgpt.config import APP_ICON, APP_NAME
+from paramgpt.config import ALLOWED_MODELS, APP_ICON, APP_NAME
 from paramgpt.core.database import list_conversations
 
 # ======================== Constants ========================
@@ -15,14 +15,20 @@ NEW_CHAT_ACTION: str = "__new__"
 # ======================== Sidebar Renderer ========================
 
 
-def render_sidebar(active_thread_id: str) -> str | None:
-    """Render the conversation sidebar and return the chosen action.
+def render_sidebar(
+    active_thread_id: str,
+    selected_model: str,
+) -> tuple[str | None, str]:
+    """Render sidebar controls and return (chat_action, chosen_model).
 
-    Returns:
-        - NEW_CHAT_ACTION when the user clicks "+ New chat".
-        - An existing thread_id when the user clicks another chat.
-        - None when no sidebar button was clicked.
+    chat_action:
+        - NEW_CHAT_ACTION when "+ New chat" is clicked.
+        - An existing thread_id when another chat is clicked.
+        - None when no chat button was clicked.
     """
+    selected_action: str | None = None
+    chosen_model = selected_model
+
     with st.sidebar:
         st.title(f"{APP_ICON} {APP_NAME}")
 
@@ -32,7 +38,24 @@ def render_sidebar(active_thread_id: str) -> str | None:
             type="primary",
             width="stretch",
         ):
-            return NEW_CHAT_ACTION
+            selected_action = NEW_CHAT_ACTION
+
+        st.divider()
+
+        default_index = (
+            ALLOWED_MODELS.index(selected_model)
+            if selected_model in ALLOWED_MODELS
+            else 0
+        )
+
+        chosen_model = str(
+            st.selectbox(
+                label="Model",
+                options=list(ALLOWED_MODELS),
+                index=default_index,
+                key="model_selector",
+            )
+        )
 
         st.divider()
         st.caption("Conversations")
@@ -41,21 +64,22 @@ def render_sidebar(active_thread_id: str) -> str | None:
 
         if not conversations:
             st.caption("No conversations yet. Start chatting!")
-            return None
+        else:
+            for conversation in conversations:
+                is_selected = conversation.thread_id == active_thread_id
+                button_type: Literal["secondary", "tertiary"] = (
+                    "secondary" if is_selected else "tertiary"
+                )
 
-        for conversation in conversations:
-            is_selected = conversation.thread_id == active_thread_id
-            button_type: Literal["secondary", "tertiary"] = (
-                "secondary" if is_selected else "tertiary"
-            )
+                if (
+                    st.button(
+                        label=conversation.title,
+                        key=f"chat_{conversation.thread_id}",
+                        type=button_type,
+                        width="stretch",
+                    )
+                    and not is_selected
+                ):
+                    selected_action = conversation.thread_id
 
-            if st.button(
-                label=conversation.title,
-                key=f"chat_{conversation.thread_id}",
-                type=button_type,
-                width="stretch",
-            ):
-                if not is_selected:
-                    return conversation.thread_id
-
-    return None
+    return selected_action, chosen_model

@@ -1,11 +1,19 @@
-"""Streamlit UI orchestrator for ParamGPT (Phase 3)."""
+"""Streamlit UI orchestrator for ParamGPT (Phase 4)."""
 
+import logging
 import uuid
 
 import streamlit as st
 
 from paramgpt.components.sidebar import NEW_CHAT_ACTION, render_sidebar
-from paramgpt.config import APP_ICON, APP_NAME, ensure_directories
+from paramgpt.config import (
+    APP_ICON,
+    APP_NAME,
+    DEFAULT_MODEL,
+    ensure_directories,
+    setup_logging,
+)
+from paramgpt.core.agent import normalize_model_name, stream_agent_reply
 from paramgpt.core.database import (
     create_or_update_conversation,
     get_chat_history,
@@ -13,12 +21,16 @@ from paramgpt.core.database import (
     save_chat_message,
 )
 
-# ======================== Startup & Thread Helpers ========================
+logger = logging.getLogger(__name__)
+
+
+# ======================== Startup & State Helpers ========================
 
 
 @st.cache_resource
 def bootstrap_app() -> bool:
-    """Run one-time startup setup (folders and SQLite tables)."""
+    """Run one-time startup setup (logging, folders, and SQLite tables)."""
+    setup_logging()
     ensure_directories()
     init_db()
     return True
@@ -53,6 +65,30 @@ def get_active_thread_id() -> str:
     return active_thread_id
 
 
+def get_selected_model() -> str:
+    """Return the validated model stored in Streamlit session state."""
+    current_model = st.session_state.get("selected_model", DEFAULT_MODEL)
+    validated_model = normalize_model_name(current_model)
+    st.session_state["selected_model"] = validated_model
+    return validated_model
+
+
+def format_user_error(error: Exception) -> str:
+    """Turn raw LLM/API exceptions into friendly messages for the chat UI."""
+    message = str(error).lower()
+
+    if "api_key" in message or "api key" in message or "401" in message:
+        return "Google API key is missing or invalid. Check GOOGLE_API_KEY in .env."
+
+    if "429" in message or "quota" in message or "rate" in message:
+        return "Rate limit or quota reached. Please wait a moment and try again."
+
+    if "not found" in message or "model" in message:
+        return "Selected Gemini model is unavailable. Try another model in the sidebar."
+
+    return "Could not generate a response right now. Check terminal logs for details."
+
+
 # ======================== Chat Rendering Helpers ========================
 
 
@@ -61,7 +97,7 @@ def render_chat_history(thread_id: str) -> None:
     messages = get_chat_history(thread_id)
 
     if not messages:
-        st.info("Start a conversation below. Your chats are saved in SQLite.")
+        st.info("Ask anything below to start chatting with Gemini.")
         return
 
     for message in messages:
@@ -69,16 +105,11 @@ def render_chat_history(thread_id: str) -> None:
             st.markdown(message.content)
 
 
-def generate_echo_reply(user_input: str) -> str:
-    """Return a temporary echo reply until the Gemini agent lands in Phase 4."""
-    return f"Echo: {user_input}"
-
-
 # ======================== Main App Flow ========================
 
 
 def run_app() -> None:
-    """Configure the page, sync sidebar state, and handle persistent chat."""
+    """Configure the page, sync sidebar state, and stream Gemini replies."""
     # st.set_page_config must be the first Streamlit command
     st.set_page_config(
         page_title=APP_NAME,
@@ -88,9 +119,15 @@ def run_app() -> None:
 
     bootstrap_app()
     active_thread_id = get_active_thread_id()
+    selected_model = get_selected_model()
 
-    # Sidebar actions: start a new chat or switch to an existing thread
-    selected_action = render_sidebar(active_thread_id)
+    # Sidebar actions: start new chat, switch chat, or pick a Gemini model
+    selected_action, chosen_model = render_sidebar(
+        active_thread_id=active_thread_id,
+        selected_model=selected_model,
+    )
+    st.session_state["selected_model"] = normalize_model_name(chosen_model)
+    active_model = st.session_state["selected_model"]
 
     if selected_action == NEW_CHAT_ACTION:
         set_active_thread_id(generate_thread_id())
@@ -101,21 +138,43 @@ def run_app() -> None:
         st.rerun()
 
     st.title(f"{APP_ICON} {APP_NAME}")
-    st.caption("Phase 3: Persistent SQLite chat history & sidebar.")
+    st.caption(f"Model: `{active_model}`")
 
-    # Database is the single source of truth for message history
+    # Database is the single source of truth for displayed history
     render_chat_history(active_thread_id)
 
     # Keep st.chat_input at top level so it stays pinned to the bottom
-    user_input = st.chat_input("Type a message...")
+    user_input = st.chat_input("Ask ParamGPT anything...")
 
     if user_input and user_input.strip():
         clean_input = user_input.strip()
-        assistant_reply = generate_echo_reply(clean_input)
 
         create_or_update_conversation(active_thread_id, clean_input)
         save_chat_message(active_thread_id, "user", clean_input)
-        save_chat_message(active_thread_id, "assistant", assistant_reply)
 
-        # Rerun so sidebar title and chat history reload cleanly from SQLite
-        st.rerun()
+        with st.chat_message("user"):
+            st.markdown(clean_input)
+
+        assistant_reply = ""
+        had_error = False
+
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Thinking..."):
+                    stream_result = st.write_stream(
+                        stream_agent_reply(
+                            user_message=clean_input,
+                            thread_id=active_thread_id,
+                            model_name=active_model,
+                        )
+                    )
+                assistant_reply = str(stream_result or "")
+            except Exception as error:
+                had_error = True
+                logger.exception("Agent streaming failed")
+                st.error(format_user_error(error))
+
+        if not had_error and assistant_reply.strip():
+            save_chat_message(active_thread_id, "assistant", assistant_reply)
+            # Rerun so sidebar title and chat history reload cleanly from SQLite
+            st.rerun()
