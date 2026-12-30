@@ -1,25 +1,32 @@
-# Environment variables
+# ======================== Environment & Secrets ========================
 .env
 .env.*
-
-# Allow example environment file
 !.env.example
 
-# Python
+# ======================== Python & Virtual Env ========================
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+*.egg-info/
+dist/
+build/
 .venv/
 venv/
 
-# IDE
-.vscode/
+# ======================== Tool Caches ========================
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# OS
+# ======================== IDE & OS ========================
+.vscode/
 .DS_Store
 
-# Database / generated data
+# ======================== Runtime Data & Vector DB ========================
+data/
+uploads/
+chroma_db/
 *.db
+*.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
