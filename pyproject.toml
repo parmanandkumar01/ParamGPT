@@ -7,7 +7,10 @@ authors = [
     { name = "parmanandkumar01", email = "pramanandlav@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "certifi>=2026.11.20",
+    "python-dotenv>=1.2.5",
+]
 
 [project.scripts]
 paramgpt = "paramgpt:main"
@@ -15,3 +18,10 @@ paramgpt = "paramgpt:main"
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
