@@ -1,7 +1,9 @@
-"""Streamlit UI orchestrator for ParamGPT (Phase 4)."""
+"""Streamlit UI orchestrator for ParamGPT (Phase 5)."""
 
 import logging
 import uuid
+from collections.abc import Iterator
+from typing import Any
 
 import streamlit as st
 
@@ -13,7 +15,7 @@ from paramgpt.config import (
     ensure_directories,
     setup_logging,
 )
-from paramgpt.core.agent import normalize_model_name, stream_agent_reply
+from paramgpt.core.agent import normalize_model_name, stream_agent_events
 from paramgpt.core.database import (
     create_or_update_conversation,
     get_chat_history,
@@ -105,6 +107,60 @@ def render_chat_history(thread_id: str) -> None:
             st.markdown(message.content)
 
 
+def render_agent_stream(
+    user_message: str,
+    thread_id: str,
+    model_name: str,
+    status_holder: dict[str, Any],
+) -> Iterator[str]:
+    """Consume agent events, update live st.status, and yield text tokens."""
+    for event in stream_agent_events(
+        user_message=user_message,
+        thread_id=thread_id,
+        model_name=model_name,
+    ):
+        event_type = event["type"]
+
+        if event_type == "tool_start":
+            tool_name = event["name"]
+            status_holder["active_tools"].add(tool_name)
+
+            if status_holder["box"] is None:
+                status_holder["box"] = st.status(
+                    f"Using {tool_name}...",
+                    expanded=True,
+                )
+            else:
+                running = ", ".join(sorted(status_holder["active_tools"]))
+                status_holder["box"].update(
+                    label=f"Running: {running}...",
+                    state="running",
+                    expanded=True,
+                )
+
+        elif event_type == "tool_end":
+            tool_name = event["name"]
+            status_holder["active_tools"].discard(tool_name)
+
+            if status_holder["box"] is not None:
+                if status_holder["active_tools"]:
+                    running = ", ".join(sorted(status_holder["active_tools"]))
+                    status_holder["box"].update(
+                        label=f"Running: {running}...",
+                        state="running",
+                        expanded=True,
+                    )
+                else:
+                    status_holder["box"].update(
+                        label=f"Finished {tool_name}",
+                        state="complete",
+                        expanded=False,
+                    )
+
+        elif event_type == "token":
+            yield event["content"]
+
+
 # ======================== Main App Flow ========================
 
 
@@ -157,20 +213,31 @@ def run_app() -> None:
 
         assistant_reply = ""
         had_error = False
-
         with st.chat_message("assistant"):
+            status_holder: dict[str, Any] = {
+                "box": None,
+                "active_tools": set(),
+            }
+
             try:
                 with st.spinner("Thinking..."):
                     stream_result = st.write_stream(
-                        stream_agent_reply(
+                        render_agent_stream(
                             user_message=clean_input,
                             thread_id=active_thread_id,
                             model_name=active_model,
+                            status_holder=status_holder,
                         )
                     )
                 assistant_reply = str(stream_result or "")
             except Exception as error:
                 had_error = True
+                if status_holder["box"] is not None:
+                    status_holder["box"].update(
+                        label="Tool execution failed",
+                        state="error",
+                        expanded=True,
+                    )
                 logger.exception("Agent streaming failed")
                 st.error(format_user_error(error))
 

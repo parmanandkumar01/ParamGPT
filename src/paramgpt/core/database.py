@@ -1,6 +1,6 @@
 """SQLite database models and CRUD helpers for ParamGPT."""
 
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 
 from sqlalchemy import DateTime, Engine, Integer, String, Text, create_engine
 from sqlalchemy.orm import (

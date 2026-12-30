@@ -1,20 +1,23 @@
-"""LangGraph + Gemini agent with streaming and SQLite checkpointing."""
+"""LangGraph + Gemini ReAct agent with tools, streaming, and SQLite memory."""
 
 import os
 import sqlite3
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Iterator, Sequence
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
+    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph import START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode, tools_condition
 
 from paramgpt.config import (
     ALLOWED_MODELS,
@@ -24,13 +27,31 @@ from paramgpt.config import (
     configure_ssl,
     ensure_directories,
 )
+from paramgpt.core.tools import tools as default_tools
+
+# ======================== Graph State ========================
+
+
+class ChatState(TypedDict):
+    """LangGraph conversation state (TypedDict satisfies ty cleanly)."""
+
+    messages: Annotated[list[BaseMessage], add_messages]
+
 
 # ======================== System Prompt ========================
 
 SYSTEM_PROMPT: str = """
-You are ParamGPT, a helpful Agentic AI assistant.
-Answer questions clearly, accurately, and concisely.
-When you are unsure about something, say so honestly instead of guessing.
+You are ParamGPT, a helpful Agentic AI assistant with access to tools.
+
+Available tools:
+- `calculator`: Use for mathematical calculations instead of guessing.
+- `remember_this`: Use when the user asks you to remember a preference or fact.
+- `recall_memory`: Use when the user asks about previously saved facts/preferences.
+
+Rules:
+- Answer normal questions directly when no tool is needed.
+- After a tool returns its result, write a clear, helpful, concise final answer.
+- When unsure about something, say so honestly instead of guessing.
 """
 
 
@@ -66,7 +87,7 @@ def build_run_config(thread_id: str) -> dict[str, Any]:
 
 
 def should_stream_chunk(chunk: Any, metadata: dict[str, Any] | None = None) -> bool:
-    """Allow only plain AI text chunks (prevents tool JSON leaks in Phase 5+)."""
+    """Allow only plain AI text chunks (prevents raw tool JSON leaks)."""
     meta = metadata or {}
     node_name = str(meta.get("langgraph_node", "")).lower()
 
@@ -141,9 +162,11 @@ def build_agent(
     model_name: str | None = None,
     checkpoint_conn: sqlite3.Connection | None = None,
     llm: Any | None = None,
+    agent_tools: Sequence[Any] | None = None,
 ) -> Any:
-    """Build one compiled LangGraph agent for the selected Gemini model."""
+    """Build one compiled ReAct LangGraph agent with tools and checkpointing."""
     selected_model = normalize_model_name(model_name)
+    active_tools = list(agent_tools) if agent_tools is not None else list(default_tools)
 
     if llm is None:
         api_key = os.getenv("GOOGLE_API_KEY", "").strip() or GOOGLE_API_KEY
@@ -153,24 +176,33 @@ def build_agent(
             )
 
         configure_ssl()
-        active_llm: Any = ChatGoogleGenerativeAI(
+        base_llm: Any = ChatGoogleGenerativeAI(
             model=selected_model,
             api_key=api_key,
             temperature=0.3,
             streaming=True,
         )
     else:
-        active_llm = llm
+        base_llm = llm
 
-    def chatbot_node(state: MessagesState) -> dict[str, list[Any]]:
+    llm_with_tools = base_llm.bind_tools(active_tools)
+
+    def chatbot_node(state: ChatState) -> dict[str, list[Any]]:
         # SystemMessage is prepended dynamically (not saved in checkpoint DB)
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
-        response = active_llm.invoke(messages)
+        response = llm_with_tools.invoke(messages)
         return {"messages": [response]}
 
-    workflow = StateGraph(MessagesState)
+    tool_node = ToolNode(active_tools)
+
+    # ty does not yet synthesize TypedDict protocol attributes for LangGraph's StateLike
+    workflow = StateGraph(ChatState)  # ty: ignore[invalid-argument-type]
     workflow.add_node("chatbot", chatbot_node)
+    workflow.add_node("tools", tool_node)
+
     workflow.add_edge(START, "chatbot")
+    workflow.add_conditional_edges("chatbot", tools_condition)
+    workflow.add_edge("tools", "chatbot")
 
     conn = checkpoint_conn or get_checkpoint_connection()
     checkpointer = SqliteSaver(conn)
@@ -191,26 +223,64 @@ def get_agent(model_name: str | None = None) -> Any:
 # ======================== Public Streaming API ========================
 
 
-def stream_agent_reply(
+def stream_agent_events(
     user_message: str,
     thread_id: str,
     model_name: str | None = None,
-) -> Iterator[str]:
-    """Stream text tokens from the LangGraph Gemini agent for one user turn."""
+) -> Iterator[dict[str, str]]:
+    """Stream structured events: tool_start, tool_end, and plain text tokens."""
     agent = get_agent(model_name)
     config = build_run_config(thread_id)
     inputs = {
         "messages": [HumanMessage(content=user_message)],
     }
+    announced_tools: set[str] = set()
 
     for chunk, metadata in agent.stream(
         inputs,
         config=config,
         stream_mode="messages",
     ):
+        # 1. Detect tool calls starting inside AIMessageChunk
+        if isinstance(chunk, AIMessageChunk):
+            raw_tool_calls = getattr(chunk, "tool_call_chunks", None) or getattr(
+                chunk, "tool_calls", []
+            )
+            for tool_call in raw_tool_calls:
+                tool_name = tool_call.get("name")
+                if not tool_name:
+                    continue
+
+                call_id = str(tool_call.get("id") or tool_name)
+                if call_id not in announced_tools:
+                    announced_tools.add(call_id)
+                    yield {"type": "tool_start", "name": str(tool_name)}
+
+        # 2. Detect tool completion from ToolMessage
+        if isinstance(chunk, ToolMessage):
+            tool_name = str(getattr(chunk, "name", None) or "tool")
+            yield {"type": "tool_end", "name": tool_name}
+            continue
+
+        # 3. Yield only clean AI text tokens
         if not should_stream_chunk(chunk, metadata):
             continue
 
         token = extract_text_from_chunk(chunk)
         if token:
-            yield token
+            yield {"type": "token", "content": token}
+
+
+def stream_agent_reply(
+    user_message: str,
+    thread_id: str,
+    model_name: str | None = None,
+) -> Iterator[str]:
+    """Stream only text tokens (convenient wrapper for CLI or simple callers)."""
+    for event in stream_agent_events(
+        user_message=user_message,
+        thread_id=thread_id,
+        model_name=model_name,
+    ):
+        if event["type"] == "token":
+            yield event["content"]

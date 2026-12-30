@@ -14,6 +14,7 @@ from paramgpt.core.agent import (
     extract_text_from_chunk,
     normalize_model_name,
     should_stream_chunk,
+    stream_agent_events,
 )
 
 # ======================== Helpers ========================
@@ -29,6 +30,9 @@ class FakeLLM:
     def invoke(self, messages: list[Any]) -> AIMessage:
         self.calls.append(messages)
         return AIMessage(content=self.reply_text)
+
+    def bind_tools(self, tools: Any) -> "FakeLLM":
+        return self
 
 
 # ======================== Model & Config Tests ========================
@@ -151,3 +155,49 @@ def test_agent_remembers_history_and_isolates_threads(tmp_path: Path) -> None:
         assert "Hello from t2" in t2_contents
     finally:
         conn.close()
+
+
+# ======================== Tool Streaming Tests ========================
+def test_stream_agent_events_emits_tool_lifecycle_and_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stream_agent_events should emit tool_start, tool_end, and clean tokens."""
+
+    class FakeStreamAgent:
+        def stream(self, inputs: Any, config: Any, stream_mode: str) -> Any:
+            yield (
+                AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {"name": "calculator", "args": '{"expression":', "id": "c1"}
+                    ],
+                ),
+                {"langgraph_node": "chatbot"},
+            )
+            yield (
+                AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[{"name": None, "args": '"2+2"}', "id": None}],
+                ),
+                {"langgraph_node": "chatbot"},
+            )
+            yield (
+                ToolMessage(content="4", name="calculator", tool_call_id="c1"),
+                {"langgraph_node": "tools"},
+            )
+            yield (
+                AIMessageChunk(content="The answer is 4."),
+                {"langgraph_node": "chatbot"},
+            )
+
+    monkeypatch.setattr(
+        "paramgpt.core.agent.get_agent",
+        lambda model_name=None: FakeStreamAgent(),
+    )
+
+    events = list(stream_agent_events("What is 2+2?", thread_id="t1"))
+    assert events == [
+        {"type": "tool_start", "name": "calculator"},
+        {"type": "tool_end", "name": "calculator"},
+        {"type": "token", "content": "The answer is 4."},
+    ]
